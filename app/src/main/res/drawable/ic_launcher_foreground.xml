@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Water drop -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M51,19 C45,31 33,43 33,57 C33,70 43,80 56,80 C69,80 79,70 79,57 C79,43 67,31 61,19 C59,15 53,15 51,19 Z" />
+    <path android:fillColor="#66C5FF"
+        android:pathData="M55,31 C49,42 41,49 41,58 C41,67 47,73 56,73 C65,73 71,67 71,58 C71,49 63,41 58,31 C57,29 56,29 55,31 Z" />
+    <!-- Bell and clapper -->
+    <path android:fillColor="#073B78"
+        android:pathData="M69,30 C69,24 73,20 79,20 C85,20 89,24 89,30 C89,34 87,37 84,39 L84,46 L74,46 L74,39 C71,37 69,34 69,30 Z M72,48 L86,48 L86,51 L72,51 Z M77,53 L81,53 C81,56 77,56 77,53 Z" />
+    <!-- Clock face -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M27,69 C27,64 31,60 36,60 C41,60 45,64 45,69 C45,74 41,78 36,78 C31,78 27,74 27,69 Z" />
+    <path android:fillColor="#0757A6"
+        android:pathData="M35,64 L37,64 L37,68.5 L40,70 L39,72 L35,70 Z" />
+</vector>
