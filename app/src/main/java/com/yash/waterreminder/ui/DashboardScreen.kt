@@ -198,7 +198,7 @@ fun DashboardScreen(viewModel: MainViewModel) {
                         val permissions = uiState.systemStatus.permissionState
                         val selectedSim = if (uiState.settings.simSubscriptionId == -1) "Android default calling SIM" else uiState.availableSims.firstOrNull { it.subscriptionId == uiState.settings.simSubscriptionId }?.let { "${it.displayName} · ${it.carrierName}" } ?: "Selected SIM unavailable"
                         Text("Selected SIM · $selectedSim", style = MaterialTheme.typography.bodySmall)
-                val ready = permissions.canScheduleExactAlarm && permissions.hasCallPhonePermission && permissions.hasReadPhoneStatePermission && permissions.hasNotificationPermission && (!uiState.settings.smsEnabled || permissions.hasSendSmsPermission)
+                        val ready = permissions.canScheduleExactAlarm && permissions.hasCallPhonePermission && permissions.hasReadPhoneStatePermission && permissions.hasNotificationPermission && (!uiState.settings.smsEnabled || permissions.hasSendSmsPermission)
                         Text(
                             "Background readiness · ${if (ready) "Alarm and call permissions ready" else "Check alarm, phone and call permissions"}",
                             style = MaterialTheme.typography.bodySmall,

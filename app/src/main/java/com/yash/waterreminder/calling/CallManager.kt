@@ -95,21 +95,35 @@ object CallManager {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
         val telecomManager = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager ?: return null
         val subscriptionManager = context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? SubscriptionManager ?: return null
+        val hasReadPhoneState = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+        val hasReadPhoneNumbers = ContextCompat.checkSelfPermission(context, "android.permission.READ_PHONE_NUMBERS") == PackageManager.PERMISSION_GRANTED
+        Log.i(TAG, "SIM account diagnostic: selectedSubscriptionId=$subscriptionId, READ_PHONE_STATE=$hasReadPhoneState, READ_PHONE_NUMBERS=$hasReadPhoneNumbers, sdk=${Build.VERSION.SDK_INT}")
 
         try {
+            val defaultAccount = telecomManager.getDefaultOutgoingPhoneAccount("tel")
+            Log.i(TAG, "SIM account diagnostic: defaultOutgoingPhoneAccount=${defaultAccount?.let(::describePhoneAccountHandle) ?: "null"}")
             val handles = telecomManager.callCapablePhoneAccounts
+            Log.i(TAG, "SIM account diagnostic: callCapablePhoneAccounts count=${handles.size}")
             for (handle in handles) {
+                val idMatches = handle.id.contains(subscriptionId.toString())
+                Log.i(TAG, "SIM account diagnostic: candidate=${describePhoneAccountHandle(handle)}, idContainsSelectedSubscription=$idMatches")
                 val account = telecomManager.getPhoneAccount(handle)
-                if (account != null) {
-                    // Match handle or subscription ID if accessible
-                    if (handle.id.contains(subscriptionId.toString())) {
-                        return handle
-                    }
+                if (account == null) {
+                    Log.w(TAG, "SIM account diagnostic: candidate rejected; TelecomManager.getPhoneAccount returned null for ${describePhoneAccountHandle(handle)}")
+                } else if (idMatches) {
+                    Log.i(TAG, "SIM account diagnostic: candidate accepted by current ID-contains rule; selectedSubscriptionId=$subscriptionId, handleId=${handle.id}")
+                    return handle
+                } else {
+                    Log.i(TAG, "SIM account diagnostic: candidate rejected; handle ID '${handle.id}' does not contain selected subscription ID '$subscriptionId'")
                 }
             }
+            Log.w(TAG, "SIM account diagnostic: no call-capable account matched selected subscription ID=$subscriptionId")
         } catch (e: Exception) {
-            Log.e(TAG, "Error matching phone account handle", e)
+            Log.e(TAG, "SIM account diagnostic: account enumeration/matching failed (${e.javaClass.name}); selectedSubscriptionId=$subscriptionId, READ_PHONE_STATE=$hasReadPhoneState, READ_PHONE_NUMBERS=$hasReadPhoneNumbers", e)
         }
         return null
     }
+
+    private fun describePhoneAccountHandle(handle: PhoneAccountHandle): String =
+        "component=${handle.componentName.flattenToShortString()}, id=${handle.id}, user=${handle.userHandle}"
 }
