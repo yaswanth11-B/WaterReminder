@@ -20,7 +20,7 @@ class WaterReminderApplication : Application() {
             val schedules = dao.getSchedulesOnce()
             val quietHours = dao.getQuietHours()
             val previousAlarm = com.yash.waterreminder.alarm.AlarmStateStore.next(this@WaterReminderApplication)
-            if (settings != null && previousAlarm != null && previousAlarm < System.currentTimeMillis() - 15 * 60_000L) {
+            if (settings != null && previousAlarm != null && previousAlarm < System.currentTimeMillis() - 60_000L) {
                 com.yash.waterreminder.alarm.MissedReminderRecovery.record(this@WaterReminderApplication, dao, settings, schedules, quietHours, previousAlarm)
             }
             dao.getUnloggedExecutionClaims().forEach { claim ->
@@ -36,22 +36,6 @@ class WaterReminderApplication : Application() {
                 )
             }
             dao.markInterruptedCallAttemptsUnverified()
-            dao.getRetryRecoveryCandidates().forEach { execution ->
-                val endedAt = dao.getCallAttempts(execution.id).firstOrNull()?.endedAt ?: return@forEach
-                val retryAt = endedAt + 15 * 60_000L
-                if (System.currentTimeMillis() - retryAt > 15 * 60_000L) {
-                    dao.finalizeCallRecord(execution.id, System.currentTimeMillis(), "RETRY_SKIPPED_STALE", "Retry recovery was too late; catch-up calling is disabled.")
-                } else {
-                    val settings = dao.getSettingsOnce() ?: return@forEach
-                    val schedules = dao.getSchedulesOnce()
-                    val quiet = dao.getQuietHours()
-                    val inQuiet = (schedules.isEmpty() && com.yash.waterreminder.alarm.ScheduleCalculator.isInsideDnd(settings, retryAt)) || quiet?.let { com.yash.waterreminder.alarm.QuietHoursPolicy.isQuiet(it, retryAt) } == true
-                    if (inQuiet) dao.finalizeCallRecord(execution.id, System.currentTimeMillis(), "RETRY_SKIPPED_QUIET_HOURS", "Recovered retry falls during quiet hours.")
-                    else if (dao.scheduleRetry(execution.id, retryAt) == 1 && !com.yash.waterreminder.alarm.ReminderScheduler.scheduleRetry(this@WaterReminderApplication, execution.id, retryAt)) {
-                        dao.finalizeCallRecord(execution.id, System.currentTimeMillis(), "RETRY_NOT_SCHEDULED", "Recovered retry could not be scheduled.")
-                    }
-                }
-            }
         }
     }
 }

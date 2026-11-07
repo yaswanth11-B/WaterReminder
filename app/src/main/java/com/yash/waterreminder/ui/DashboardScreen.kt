@@ -174,22 +174,23 @@ fun DashboardScreen(viewModel: MainViewModel) {
             // Section 1: Active Status Banner Card
             item {
                 val multiNext = MultiScheduleCalculator.next(uiState.schedules, clockNow, quietHours = quietHours)?.epochMillis
-                val next = if (uiState.schedules.isNotEmpty()) multiNext else ScheduleCalculator.calculateNextReminderTime(uiState.settings, clockNow)
-                val active = uiState.settings.enabled && (uiState.schedules.isEmpty() || uiState.schedules.any { it.enabled })
+                val next = multiNext
+                val active = uiState.settings.enabled && uiState.schedules.any { it.enabled }
                 StatusBannerCard(
                     settings = uiState.settings.copy(enabled = active),
                     systemStatus = uiState.systemStatus.copy(nextScheduledTimeMillis = next),
                     nowMillis = clockNow,
-                    scheduleSummary = uiState.schedules.firstOrNull { it.enabled }?.let { schedule -> if (schedule.mode == com.yash.waterreminder.data.ReminderSchedule.MODE_SPECIFIC) "${schedule.name} · specific times" else "${schedule.name} · ${schedule.intervalMinutes} minute interval" }
+                    scheduleSummary = uiState.schedules.firstOrNull { it.enabled }?.let { schedule -> if (schedule.mode == com.yash.waterreminder.data.ReminderSchedule.MODE_SPECIFIC) "${schedule.name} · specific times" else "${schedule.name} · ${schedule.intervalMinutes} minute interval" } ?: if (uiState.schedules.isEmpty()) "No schedules configured" else "All schedules paused"
                 )
             }
 
             item {
-                val upcoming = if (uiState.schedules.isNotEmpty()) MultiScheduleCalculator.upcoming(uiState.schedules, clockNow, daysAhead = 7, quietHours = quietHours).map { it.epochMillis }.take(4) else ScheduleCalculator.upcomingReminderTimes(uiState.settings, clockNow, daysAhead = 7).take(4)
+                val upcoming = if (uiState.settings.enabled) MultiScheduleCalculator.upcoming(uiState.schedules.filter { it.enabled }, clockNow, daysAhead = 7, quietHours = quietHours).map { it.epochMillis }.take(4) else emptyList()
                 Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
                     Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Coming up", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text("${uiState.schedules.count { it.enabled }} enabled schedules", style = MaterialTheme.typography.bodySmall)
+                        val activeCount = if (uiState.settings.enabled) uiState.schedules.count { it.enabled } else 0
+                        Text("$activeCount active of ${uiState.schedules.size} schedules${if (!uiState.settings.enabled && uiState.schedules.any { it.enabled }) " · automation paused" else ""}", style = MaterialTheme.typography.bodySmall)
                         if (upcoming.isEmpty()) Text("No eligible reminders in the next seven days.", style = MaterialTheme.typography.bodyMedium)
                         else upcoming.forEach { slot ->
                             Text(SimpleDateFormat("EEE · h:mm a", Locale.getDefault()).format(Date(slot)), style = MaterialTheme.typography.bodyMedium)
@@ -232,9 +233,9 @@ fun DashboardScreen(viewModel: MainViewModel) {
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = if (uiState.settings.enabled) "Reminders are ACTIVE" else "Reminders are PAUSED",
+                                text = when { !uiState.settings.enabled -> "Automation is paused"; uiState.schedules.none { it.enabled } -> "All schedules are paused"; else -> "${uiState.schedules.count { it.enabled }} schedules active" },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (uiState.settings.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (uiState.settings.enabled && uiState.schedules.any { it.enabled }) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             Switch(

@@ -49,6 +49,19 @@ object CallManager {
             return CallInitiationResult.Error("Selected SIM is unavailable. No alternate SIM was selected.")
         }
 
+        // Avoid attributing a device-wide call-state transition to this reminder when
+        // another call is already active. State remains platform-wide after this check.
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+            val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+            try {
+                if (telephony != null && telephony.callState != TelephonyManager.CALL_STATE_IDLE) {
+                    return CallInitiationResult.Error("Another call is already active; reminder call was not started.")
+                }
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Call state could not be checked; continuing without call attribution guarantee")
+            }
+        }
+
         val uri = Uri.parse("tel:$cleanedNumber")
 
         return try {

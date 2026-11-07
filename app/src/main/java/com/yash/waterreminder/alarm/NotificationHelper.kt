@@ -12,6 +12,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.yash.waterreminder.MainActivity
 import com.yash.waterreminder.R
+import com.yash.waterreminder.data.WaterReminderDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 object NotificationHelper {
 
@@ -101,11 +105,24 @@ object NotificationHelper {
     fun showEvent(context: Context, title: String, message: String, notificationId: Int) {
         if (!hasNotificationPermission(context)) return
         createNotificationChannel(context)
-        val open = PendingIntent.getActivity(context, notificationId, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val resume = PendingIntent.getBroadcast(context, notificationId xor 0x72, Intent(context, NotificationActionReceiver::class.java).putExtra(NotificationActionReceiver.EXTRA_ENABLED, true), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID).setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(title).setContentText(message).setContentIntent(open).setAutoCancel(true)
-            .addAction(0, "Resume", resume).build()
-        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(notificationId, notification)
+        CoroutineScope(Dispatchers.IO).launch {
+            val dao = WaterReminderDatabase.getDatabase(context.applicationContext).reminderDao()
+            val settings = dao.getSettingsOnce()
+            val hasSchedules = dao.getSchedulesOnce().any { it.enabled }
+            val active = settings?.enabled == true && hasSchedules
+            val enabledAction = when {
+                active -> false
+                settings?.enabled == false && hasSchedules -> true
+                else -> null
+            }
+            val open = PendingIntent.getActivity(context, notificationId, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID).setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle(title).setContentText(message).setContentIntent(open).setAutoCancel(true)
+            if (enabledAction != null) {
+                val action = PendingIntent.getBroadcast(context, notificationId xor 0x72, Intent(context, NotificationActionReceiver::class.java).putExtra(NotificationActionReceiver.EXTRA_ENABLED, enabledAction), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                builder.addAction(0, if (enabledAction) "Resume" else "Pause", action)
+            }
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(notificationId, builder.build())
+        }
     }
 }

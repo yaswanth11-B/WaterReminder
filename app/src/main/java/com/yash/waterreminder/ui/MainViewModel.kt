@@ -178,19 +178,29 @@ class MainViewModel(
         val root = JSONObject().put("format", "water-reminder-backup").put("version", 1)
         val settingJson = JSONObject()
         ReminderSettings::class.java.declaredFields.filterNot { it.isSynthetic }.forEach { field ->
+            if (field.name == "customVoicePath") return@forEach
             runCatching { field.isAccessible = true; settingJson.put(field.name, field.get(settings) ?: JSONObject.NULL) }
         }
         root.put("settings", settingJson)
         root.put("schedules", JSONArray().apply { schedules.forEach { item ->
-            put(JSONObject().put("name", item.name).put("enabled", item.enabled).put("mode", item.mode).put("startHour", item.startHour).put("startMinute", item.startMinute).put("endHour", item.endHour).put("endMinute", item.endMinute).put("intervalMinutes", item.intervalMinutes).put("specificTimes", item.specificTimes).put("daysOfWeekMask", item.daysOfWeekMask))
+            put(JSONObject().put("id", item.id).put("createdAt", item.createdAt).put("updatedAt", item.updatedAt).put("name", item.name).put("enabled", item.enabled).put("mode", item.mode).put("startHour", item.startHour).put("startMinute", item.startMinute).put("endHour", item.endHour).put("endMinute", item.endMinute).put("intervalMinutes", item.intervalMinutes).put("specificTimes", item.specificTimes).put("daysOfWeekMask", item.daysOfWeekMask))
         } })
         root.put("quiet", JSONObject().put("enabled", quiet.enabled).put("startHour", quiet.startHour).put("startMinute", quiet.startMinute).put("endHour", quiet.endHour).put("endMinute", quiet.endMinute).put("weekdayOverrides", quiet.weekdayOverrides).put("holidayEnabled", quiet.holidayEnabled).put("holidayStartDate", quiet.holidayStartDate).put("holidayEndDate", quiet.holidayEndDate).put("holidayName", quiet.holidayName))
         getApplication<Application>().contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(root.toString(2)) } ?: error("Unable to open backup destination")
     }.isSuccess }
 
     suspend fun restoreBackup(uri: Uri): Boolean = withContext(Dispatchers.IO) { runCatching {
-        val raw = getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Unable to read backup")
-        require(raw.length <= 2_000_000)
+        val raw = getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+            val result = StringBuilder()
+            val buffer = CharArray(8192)
+            while (true) {
+                val count = reader.read(buffer)
+                if (count < 0) break
+                require(result.length + count <= 2_000_000) { "Backup exceeds the supported size" }
+                result.append(buffer, 0, count)
+            }
+            result.toString()
+        } ?: error("Unable to read backup")
         val root = JSONObject(raw)
         require(root.optString("format") == "water-reminder-backup" && root.optInt("version") == 1)
         val storedSettings = root.getJSONObject("settings")
@@ -212,8 +222,8 @@ class MainViewModel(
             ttsSpeechRate = storedSettings.optDouble("ttsSpeechRate", current.ttsSpeechRate.toDouble()).toFloat(),
             ttsPitch = storedSettings.optDouble("ttsPitch", current.ttsPitch.toDouble()).toFloat(),
             ttsEnginePackage = storedSettings.optString("ttsEnginePackage", current.ttsEnginePackage),
-            voiceMode = storedSettings.optString("voiceMode", current.voiceMode),
-            customVoicePath = nullableStoredString("customVoicePath", current.customVoicePath),
+            voiceMode = storedSettings.optString("voiceMode", current.voiceMode).let { if (it in setOf("RECORDED", "CUSTOM")) "TTS" else it },
+            customVoicePath = null,
             dndEnabled = storedSettings.optBoolean("dndEnabled", current.dndEnabled),
             dndStartHour = storedSettings.optInt("dndStartHour", current.dndStartHour),
             dndStartMinute = storedSettings.optInt("dndStartMinute", current.dndStartMinute),
@@ -225,10 +235,14 @@ class MainViewModel(
             updatedAt = System.currentTimeMillis()
         )
         val scheduleArray = root.getJSONArray("schedules")
+        val storedMaxId = (0 until scheduleArray.length()).maxOfOrNull { scheduleArray.getJSONObject(it).optLong("id", 0L) } ?: 0L
+        val nextAvailableId = maxOf(repository.schedulesOnce().maxOfOrNull { it.id } ?: 0L, storedMaxId) + 1L
         val parsedSchedules = (0 until scheduleArray.length()).map { index ->
             val item = scheduleArray.getJSONObject(index)
-            ReminderSchedule(name = item.getString("name"), enabled = item.getBoolean("enabled"), mode = item.getString("mode"), startHour = item.getInt("startHour"), startMinute = item.getInt("startMinute"), endHour = item.getInt("endHour"), endMinute = item.getInt("endMinute"), intervalMinutes = item.getInt("intervalMinutes"), specificTimes = item.getString("specificTimes"), daysOfWeekMask = item.getInt("daysOfWeekMask"))
+            val storedId = item.optLong("id", 0L)
+            ReminderSchedule(id = if (storedId > 0L) storedId else nextAvailableId + index, createdAt = item.optLong("createdAt", System.currentTimeMillis()), updatedAt = item.optLong("updatedAt", System.currentTimeMillis()), name = item.getString("name"), enabled = item.getBoolean("enabled"), mode = item.getString("mode"), startHour = item.getInt("startHour"), startMinute = item.getInt("startMinute"), endHour = item.getInt("endHour"), endMinute = item.getInt("endMinute"), intervalMinutes = item.getInt("intervalMinutes"), specificTimes = item.getString("specificTimes"), daysOfWeekMask = item.getInt("daysOfWeekMask"))
         }
+        require(parsedSchedules.map { it.id }.distinct().size == parsedSchedules.size)
         parsedSchedules.forEach { require(it.name.isNotBlank() && it.intervalMinutes in 1..1440 && it.daysOfWeekMask in 1..127) }
         parsedSchedules.forEach { schedule ->
             require(schedule.mode in setOf(ReminderSchedule.MODE_INTERVAL, ReminderSchedule.MODE_CUSTOM_INTERVAL, ReminderSchedule.MODE_FIXED_INTERVAL, ReminderSchedule.MODE_SPECIFIC))
@@ -271,7 +285,7 @@ class MainViewModel(
             val quietHours = repository.quietHours()
             val dao = (getApplication<Application>() as com.yash.waterreminder.WaterReminderApplication).database.reminderDao()
             ReminderScheduler.cancelInactiveRetries(getApplication(), dao, settings, schedules)
-            val enabled = settings.enabled && (schedules.isEmpty() || schedules.any { it.enabled })
+            val enabled = settings.enabled && schedules.any { it.enabled }
             if (settings.recipientNumber.isNotBlank() && enabled) {
                 val result = ReminderScheduler.scheduleNextAlarm(getApplication(), settings, schedules, quietHours)
                 if (result == com.yash.waterreminder.alarm.SchedulingResult.MissingExactAlarmPermission || result is com.yash.waterreminder.alarm.SchedulingResult.Error)
@@ -537,7 +551,7 @@ class MainViewModel(
     private companion object {
         fun computeSystemStatus(app: Application, settings: ReminderSettings, schedules: List<ReminderSchedule> = emptyList(), quietHours: QuietHoursSettings = QuietHoursSettings()): DetailedSystemStatus {
             val permissions = PermissionChecker.checkAllPermissions(app)
-            val enabled = settings.enabled && (schedules.isEmpty() || schedules.any { it.enabled })
+            val enabled = settings.enabled && schedules.any { it.enabled }
 
             if (!enabled) {
                 return DetailedSystemStatus(

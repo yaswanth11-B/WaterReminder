@@ -10,6 +10,7 @@ import android.telephony.SmsManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.yash.waterreminder.calling.SimManager
+import com.yash.waterreminder.data.WaterReminderDatabase
 
 sealed class SmsSendResult {
     object Sent : SmsSendResult()

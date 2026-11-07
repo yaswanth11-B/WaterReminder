@@ -19,11 +19,14 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
@@ -94,27 +97,48 @@ fun MainAppNavigation(viewModel: MainViewModel) {
     }
     if (showWizard) {
         var number by rememberSaveable { mutableStateOf(uiState.settings.recipientNumber) }
+        var wizardStep by rememberSaveable { mutableIntStateOf(0) }
         LaunchedEffect(uiState.settings.recipientNumber) { if (number.isBlank() && uiState.settings.recipientNumber.isNotBlank()) number = uiState.settings.recipientNumber }
         AlertDialog(onDismissRequest = {
             showWizard = false
-            context.getSharedPreferences("onboarding", 0).edit().putBoolean("completed", true).apply()
-        }, title = { Text("Set up Water Reminder") }, text = {
+        }, title = { Text(listOf("Recipient", "SIM", "Permissions", "Schedule and safe test", "Ready")[wizardStep]) }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Add one recipient and create your first reminder schedule. Calls require permission and local cellular service.")
-                OutlinedTextField(number, { number = it }, label = { Text("Recipient phone number") }, singleLine = true)
-                Text("TTS preview plays on this device. Android does not provide a standard API to send app audio into a cellular call.", style = MaterialTheme.typography.bodySmall)
+                when (wizardStep) {
+                    0 -> {
+                        Text("Enter the single recipient used for reminder calls and SMS.")
+                        OutlinedTextField(number, { number = it }, label = { Text("Recipient phone number") }, singleLine = true)
+                    }
+                    1 -> {
+                        Text("Select a SIM, or follow Android's default calling SIM. A selected unavailable SIM will not silently fall back.")
+                        FilterChip(uiState.settings.simSubscriptionId == -1, { viewModel.updateSimSubscriptionId(-1) }, label = { Text("Android default SIM") })
+                        uiState.availableSims.forEach { sim ->
+                            FilterChip(uiState.settings.simSubscriptionId == sim.subscriptionId, { viewModel.updateSimSubscriptionId(sim.subscriptionId) }, label = { Text("${sim.displayName} · ${sim.carrierName}") })
+                        }
+                        if (uiState.availableSims.isEmpty()) Text("No SIM is currently available; you can configure this later in SIM settings.")
+                    }
+                    2 -> {
+                        val p = uiState.systemStatus.permissionState
+                        Text("Review permissions in the Permissions screen. Calls: ${p.hasCallPhonePermission}; call state: ${p.hasReadPhoneStatePermission}; SMS: ${p.hasSendSmsPermission}; notifications: ${p.hasNotificationPermission}; exact alarms: ${p.canScheduleExactAlarm}.")
+                        Text("Battery optimization and Android force-stop can delay or prevent background work. The app cannot guarantee delivery.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    3 -> {
+                        Text("A starter schedule will be added if none exists. You can review days, times and intervals on the Schedules screen before enabling automation.")
+                        Button(onClick = { viewModel.testTtsSpeech() }) { Text("Safe local voice preview") }
+                        Text("Preview plays only on this device. Public Android APIs do not allow injecting TTS or recording audio into a normal cellular call.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    else -> Text("Setup is saved. Enable reminders only after checking the recipient, SIM, schedule and required Android permissions. No test call or SMS will be sent.")
+                }
             }
         }, confirmButton = { TextButton(onClick = {
-            viewModel.updateRecipientNumber(number)
-            if (savedSchedules.isEmpty()) viewModel.saveSchedule(com.yash.waterreminder.data.ReminderSchedule())
-            if (number.isNotBlank()) viewModel.updateEnabled(true)
-            viewModel.saveSettings()
-            screen = 1
-            showWizard = false
-            context.getSharedPreferences("onboarding", 0).edit().putBoolean("completed", true).apply()
-        }) { Text("Continue to schedule") } }, dismissButton = { TextButton(onClick = {
-            showWizard = false
-            context.getSharedPreferences("onboarding", 0).edit().putBoolean("completed", true).apply()
-        }) { Text("Later") } })
+            when (wizardStep) {
+                0 -> if (number.isNotBlank()) { viewModel.updateRecipientNumber(number); if (viewModel.saveSettings()) wizardStep = 1 }
+                1 -> { viewModel.saveSettings(); wizardStep = 2 }
+                2 -> { screen = 5; wizardStep = 3 }
+                3 -> { if (savedSchedules.isEmpty()) viewModel.saveSchedule(com.yash.waterreminder.data.ReminderSchedule()); screen = 1; wizardStep = 4 }
+                else -> { showWizard = false; context.getSharedPreferences("onboarding", 0).edit().putBoolean("completed", true).apply() }
+            }
+        }) { Text(if (wizardStep == 4) "Finish" else "Continue") } }, dismissButton = { TextButton(onClick = {
+            if (wizardStep > 0) wizardStep-- else showWizard = false
+        }) { Text(if (wizardStep > 0) "Back" else "Later") } })
     }
 }

@@ -34,5 +34,7 @@ data class ReminderLog(
     @ColumnInfo(defaultValue = "1") val attemptCount: Int = 1,
     @ColumnInfo(defaultValue = "''") val timeZoneId: String = java.time.ZoneId.systemDefault().id,
     @ColumnInfo(defaultValue = "1") val smsPartCount: Int = 1,
-    val retryAt: Long? = null
+    val retryAt: Long? = null,
+    @ColumnInfo(defaultValue = "'PENDING'") val smsSubmissionStatus: String = "PENDING",
+    @ColumnInfo(defaultValue = "'NOT_REQUESTED'") val smsDeliveryStatus: String = "NOT_REQUESTED"
 )

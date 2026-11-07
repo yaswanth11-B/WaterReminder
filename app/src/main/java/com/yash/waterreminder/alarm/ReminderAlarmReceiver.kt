@@ -21,7 +21,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "ReminderAlarmReceiver"
-        private const val STALE_THRESHOLD_MILLIS = 15 * 60 * 1000L // 15 minutes
+        private const val STALE_THRESHOLD_MILLIS = 60 * 1000L // bounded dispatch tolerance; older slots are never called
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -45,17 +45,17 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                     return@launch
                 }
                 if (intent.getBooleanExtra(ReminderScheduler.EXTRA_PRE_NOTIFICATION, false)) {
-                    val active = settings?.enabled == true && (schedules.isEmpty() || schedules.any { it.enabled })
-                    val legacyQuiet = schedules.isEmpty() && settings?.let { ScheduleCalculator.isInsideDnd(it, now) || ScheduleCalculator.isInsideDnd(it, scheduledTimeMillis) } == true
+                    val active = settings?.enabled == true && settings.recipientNumber.isNotBlank() && schedules.any { it.enabled }
+                    val slotStillEligible = MultiScheduleCalculator.upcoming(schedules, scheduledTimeMillis - 86_400_000L, 2).any { it.epochMillis == scheduledTimeMillis }
                     val configuredQuiet = quietHours?.let { QuietHoursPolicy.isQuiet(it, now) || QuietHoursPolicy.isQuiet(it, scheduledTimeMillis) } == true
-                    if (settings != null && active && !legacyQuiet && !configuredQuiet) {
+                    if (settings != null && active && slotStillEligible && now in (scheduledTimeMillis - 5 * 60_000L) until scheduledTimeMillis && !configuredQuiet) {
                         NotificationHelper.showUpcomingNotification(context, scheduledTimeMillis, 5)
                     }
                     return@launch
                 }
                 AlarmStateStore.clearIfNextMatches(context, scheduledTimeMillis, "Alarm delivered to receiver")
 
-                val activeSchedule = settings?.enabled == true && (schedules.isEmpty() || schedules.any { it.enabled })
+                val activeSchedule = settings?.enabled == true && schedules.any { it.enabled }
                 if (settings == null || !activeSchedule || settings.recipientNumber.isBlank()) {
                     Log.w(TAG, "Alarm triggered but settings are disabled or recipient is blank. Skipping execution.")
                     return@launch
@@ -68,52 +68,22 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                     return@launch
                 }
 
-                // 1. Duplicate Execution Protection
+                // The claim transaction rechecks the live schedule set and quiet-hours policy.
                 val existingLog = dao.getLogForScheduledTime(scheduledTimeMillis)
                 if (existingLog != null) {
                     Log.w(TAG, "Duplicate execution suppressed for scheduledAt: $scheduledTimeMillis")
                     return@launch
                 }
-                if (dao.claimScheduledReminder(ReminderExecutionClaim(scheduledTimeMillis, now)) == -1L) {
+                val claimDecision = dao.claimCurrentScheduledExecution(ReminderExecutionClaim(scheduledTimeMillis, now), now)
+                if (!claimDecision.claimed) {
                     Log.w(TAG, "Duplicate or previously claimed reminder suppressed for $scheduledTimeMillis")
+                    if (claimDecision.logId != null) ReminderScheduler.scheduleNextAlarm(context, settings, schedules, quietHours)
                     return@launch
                 }
 
                 // Settings may have changed after this alarm was created, or delivery may
                 // have been delayed into quiet hours. Never catch up a quiet-hours slot.
-                if ((schedules.isEmpty() && (ScheduleCalculator.isInsideDnd(settings, scheduledTimeMillis) || ScheduleCalculator.isInsideDnd(settings, now))) ||
-                    quietHours?.let { QuietHoursPolicy.isQuiet(it, scheduledTimeMillis) || QuietHoursPolicy.isQuiet(it, now) } == true
-                ) {
-                    dao.insertLog(
-                        ReminderLog(
-                            scheduledAt = scheduledTimeMillis,
-                            executedAt = now,
-                            callStatus = "SKIPPED_DND",
-                            voicePlaybackResult = "SKIPPED",
-                            smsStatus = if (settings.smsEnabled) "SKIPPED_DND" else "DISABLED",
-                            details = if (quietHours?.let { QuietHoursPolicy.holidayIncludes(it, java.time.Instant.ofEpochMilli(scheduledTimeMillis).atZone(java.time.ZoneId.systemDefault()).toLocalDate()) } == true) "Reminder skipped during holiday mode. No call or SMS was started." else "Reminder skipped during quiet hours. No call or SMS was started.",
-                            contributingScheduleIds = MultiScheduleCalculator.upcoming(schedules, scheduledTimeMillis - 86_400_000L, 2).firstOrNull { it.epochMillis == scheduledTimeMillis }?.scheduleIds?.joinToString(",") ?: "legacy",
-                            timeZoneId = java.time.ZoneId.systemDefault().id
-                        )
-                    )
-                    ReminderScheduler.scheduleNextAlarm(context, settings, schedules, quietHours)
-                    return@launch
-                }
-
-                val scheduleStillEligible = if (schedules.isNotEmpty()) MultiScheduleCalculator.upcoming(schedules, scheduledTimeMillis - 86_400_000L, 2).any { it.epochMillis == scheduledTimeMillis } else ScheduleCalculator.isEligibleReminderTime(settings, scheduledTimeMillis)
-                if (!scheduleStillEligible) {
-                    dao.insertLog(
-                        ReminderLog(
-                            scheduledAt = scheduledTimeMillis,
-                            executedAt = now,
-                            callStatus = "SKIPPED_SCHEDULE_CHANGED",
-                            voicePlaybackResult = "SKIPPED",
-                            smsStatus = if (settings.smsEnabled) "SKIPPED_SCHEDULE_CHANGED" else "DISABLED",
-                            details = "This alarm no longer matches the saved weekly schedule. No call or SMS was started.",
-                            contributingScheduleIds = "",
-                            timeZoneId = java.time.ZoneId.systemDefault().id
-                        )
-                    )
+                if (!claimDecision.shouldExecute) {
                     ReminderScheduler.scheduleNextAlarm(context, settings, schedules, quietHours)
                     return@launch
                 }
@@ -121,15 +91,9 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                 // 2. Stale Alarm Protection
                 if (now - scheduledTimeMillis > STALE_THRESHOLD_MILLIS) {
                     Log.w(TAG, "Stale alarm detected (scheduled $scheduledTimeMillis vs now $now). Marking skipped.")
-                    val staleLog = ReminderLog(
-                        scheduledAt = scheduledTimeMillis,
-                        executedAt = now,
-                        callStatus = "SKIPPED_STALE",
-                        voicePlaybackResult = "SKIPPED",
-                        smsStatus = "SKIPPED",
-                        details = "Alarm execution skipped because it was stale (>15 min late)."
-                    )
-                    dao.insertLog(staleLog)
+                    dao.getLogById(claimDecision.logId ?: -1L)?.let { staleLog ->
+                        dao.insertLog(staleLog.copy(callStatus = "SKIPPED_STALE", smsStatus = "SKIPPED", smsSubmissionStatus = "SKIPPED", callCompletedAt = now, details = "Alarm execution skipped because it was more than one minute late. No catch-up call or SMS was made."))
+                    }
                     ReminderScheduler.scheduleNextAlarm(context, settings, schedules, quietHours)
                     return@launch
                 }
@@ -142,21 +106,8 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                 val timeFormatted = sdf.format(Date(scheduledTimeMillis))
 
                 // 3. Insert initial log record in Room
-                val initialLog = ReminderLog(
-                    scheduledAt = scheduledTimeMillis,
-                    executedAt = now,
-                    callInitiatedAt = null,
-                    callConnectedAt = null,
-                    callCompletedAt = null,
-                    callStatus = "CALL_INITIATION_PENDING",
-                    voicePlaybackResult = "NOT_STARTED",
-                    smsSubmittedAt = null,
-                    smsStatus = if (settings.smsEnabled) "WAITING_FOR_CALL_END" else "DISABLED",
-                    details = "Automated reminder call initiated at $timeFormatted.",
-                    contributingScheduleIds = MultiScheduleCalculator.upcoming(schedules, scheduledTimeMillis - 86_400_000L, 2).firstOrNull { it.epochMillis == scheduledTimeMillis }?.scheduleIds?.joinToString(",") ?: "legacy",
-                    timeZoneId = java.time.ZoneId.systemDefault().id
-                )
-                val insertedLogId = dao.insertLog(initialLog)
+                val insertedLogId = claimDecision.logId ?: return@launch
+                val initialLog = dao.getLogById(insertedLogId) ?: return@launch
                 dao.insertCallAttempt(com.yash.waterreminder.data.ReminderCallAttempt(executionLogId = insertedLogId, attemptNumber = 1, startedAt = now, simSubscriptionId = settings.simSubscriptionId))
                 NotificationHelper.showUpcomingNotification(context, scheduledTimeMillis, 0)
 
@@ -169,7 +120,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                         recipientNumber = settings.recipientNumber
                     )
                 } catch (e: Exception) {
-                    val currentLog = dao.getLogById(insertedLogId) ?: initialLog.copy(id = insertedLogId)
+                    val currentLog = dao.getLogById(insertedLogId) ?: initialLog
                     dao.insertLog(currentLog.copy(
                         callStatus = "CALL_MONITOR_START_FAILED",
                         callCompletedAt = System.currentTimeMillis(),
@@ -233,33 +184,24 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         logId: Long,
         now: Long
     ) {
+        if (settings == null) return
+        val decision = dao.claimRetryIfCurrentScheduleEnabled(logId, now)
+        if (!decision.claimed) {
+            if (decision.result.startsWith("RETRY_SKIPPED")) ReminderScheduler.cancelRetry(context, logId)
+            return
+        }
         val log = dao.getLogById(logId) ?: return
-        if (settings == null || log.callStatus != "RETRY_SCHEDULED" || log.retryAt == null || log.retryAt > now) return
-        val active = settings.enabled && (schedules.isEmpty() || schedules.any { it.enabled })
-        val legacy = schedules.isEmpty()
-        val retryAt = log.retryAt
-        val inQuiet = (legacy && (ScheduleCalculator.isInsideDnd(settings, now) || retryAt?.let { ScheduleCalculator.isInsideDnd(settings, it) } == true)) || quiet?.let { QuietHoursPolicy.isQuiet(it, now) || retryAt?.let { time -> QuietHoursPolicy.isQuiet(it, time) } == true } == true
-        if (retryAt != null && now - retryAt > STALE_THRESHOLD_MILLIS) {
-            dao.clearRetryTime(logId)
-            dao.finalizeCallRecord(logId, now, "RETRY_SKIPPED_STALE", "Retry was skipped because its alarm was too late; catch-up calling is disabled.")
-            return
-        }
-        if (!active || inQuiet) {
-            dao.clearRetryTime(logId)
-            dao.finalizeCallRecord(logId, now, if (inQuiet) "RETRY_SKIPPED_QUIET_HOURS" else "RETRY_SKIPPED_PAUSED", "Retry skipped because automation is paused or quiet hours are active.")
-            return
-        }
+        val currentSettings = dao.getSettingsOnce() ?: return
         if (!CallManager.hasCallPermission(context)) {
-            dao.clearRetryTime(logId)
+            dao.finishCallAttempt(logId, 2, now, "NO_CALL_PERMISSION")
             dao.finalizeCallRecord(logId, now, "RETRY_NO_CALL_PERMISSION", "The one retry was skipped because CALL_PHONE permission was revoked.")
             return
         }
-        if (dao.claimRetryAttempt(logId) != 1) return
         dao.clearRetryTime(logId)
-        dao.insertCallAttempt(com.yash.waterreminder.data.ReminderCallAttempt(executionLogId = logId, attemptNumber = 2, startedAt = now, simSubscriptionId = settings.simSubscriptionId))
+        dao.insertCallAttempt(com.yash.waterreminder.data.ReminderCallAttempt(executionLogId = logId, attemptNumber = 2, startedAt = now, simSubscriptionId = currentSettings.simSubscriptionId))
         try {
-            CallService.startService(context, logId, log.scheduledAt, settings.recipientNumber, 2)
-            val result = CallManager.placeCall(context, settings.recipientNumber, settings.simSubscriptionId)
+            CallService.startService(context, logId, log.scheduledAt, currentSettings.recipientNumber, 2)
+            val result = CallManager.placeCall(context, currentSettings.recipientNumber, currentSettings.simSubscriptionId)
             if (result is CallInitiationResult.Success) {
                 dao.markCallRequestDispatched(logId, now)
                 NotificationHelper.showEvent(context, "Call retry started", "The one allowed retry was requested.", 60_000 + logId.toInt())
@@ -285,10 +227,9 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         logId: Long
     ) {
         val retryAt = System.currentTimeMillis() + 15 * 60_000L
-        val legacyQuiet = schedules.isEmpty() && ScheduleCalculator.isInsideDnd(settings, retryAt)
-        if (legacyQuiet || quiet?.let { QuietHoursPolicy.isQuiet(it, retryAt) } == true) {
-            dao.finalizeCallRecord(logId, System.currentTimeMillis(), "RETRY_SKIPPED_QUIET_HOURS", "Retry skipped because it falls during quiet hours.")
-        } else if (dao.scheduleRetry(logId, retryAt) == 1 && !ReminderScheduler.scheduleRetry(context, logId, retryAt)) {
+        if (dao.scheduleRetryIfSourceActive(logId, retryAt) != 1) {
+            ReminderScheduler.cancelRetry(context, logId)
+        } else if (!ReminderScheduler.scheduleRetry(context, logId, retryAt)) {
             dao.finalizeCallRecord(logId, System.currentTimeMillis(), "RETRY_NOT_SCHEDULED", "Retry could not be scheduled. No additional call was attempted.")
         }
     }

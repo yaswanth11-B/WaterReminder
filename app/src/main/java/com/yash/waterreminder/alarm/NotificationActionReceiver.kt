@@ -18,6 +18,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val enabled = intent.getBooleanExtra(EXTRA_ENABLED, false)
                 val settings = dao.getSettingsOnce() ?: return@launch
                 val schedules = dao.getSchedulesOnce()
+                if (enabled && schedules.none { it.enabled }) return@launch
                 val updated = settings.copy(enabled = enabled, updatedAt = System.currentTimeMillis())
                 dao.saveSettings(updated)
                 ReminderScheduler.cancelInactiveRetries(context, dao, updated, schedules)

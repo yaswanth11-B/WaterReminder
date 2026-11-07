@@ -45,7 +45,7 @@ object ReminderScheduler {
     fun scheduleNextAlarm(context: Context, settings: ReminderSettings, schedules: List<ReminderSchedule> = emptyList(), quietHours: QuietHoursSettings? = null): SchedulingResult {
         cancelAlarms(context)
 
-        if (!settings.enabled) {
+        if (!settings.enabled || schedules.none { it.enabled }) {
             AlarmStateStore.recordEvent(context, "Reminders disabled")
             Log.d(TAG, "Reminders are disabled in settings.")
             return SchedulingResult.Disabled
@@ -62,11 +62,8 @@ object ReminderScheduler {
             return SchedulingResult.MissingExactAlarmPermission
         }
 
-        val nextTimeMillis = if (schedules.isNotEmpty()) {
-            // Schedule the wall-clock slot even when it falls in quiet hours so the receiver
-            // can durably record the skipped occurrence; the receiver never calls or notifies.
-            MultiScheduleCalculator.next(schedules, System.currentTimeMillis())?.epochMillis
-        } else ScheduleCalculator.calculateNextReminderTime(settings, System.currentTimeMillis())
+        // Quiet-hour slots are still armed so the receiver can durably record the skip.
+        val nextTimeMillis = MultiScheduleCalculator.next(schedules, System.currentTimeMillis())?.epochMillis
         if (nextTimeMillis == null) return SchedulingResult.Disabled
 
         return try {
@@ -188,13 +185,8 @@ object ReminderScheduler {
 
     suspend fun cancelInactiveRetries(context: Context, dao: ReminderDao, settings: ReminderSettings, schedules: List<ReminderSchedule>) {
         dao.getScheduledRetries().forEach { execution ->
-            val contributors = execution.contributingScheduleIds.split(',').mapNotNull(String::toLongOrNull)
-            val sourceStillEnabled = if (execution.contributingScheduleIds == "legacy") settings.enabled
-            else contributors.any { id -> schedules.any { it.id == id && it.enabled } }
-            if (!settings.enabled || !sourceStillEnabled) {
+            if (dao.cancelRetryIfSourceInactive(execution.id)) {
                 cancelRetry(context, execution.id)
-                dao.clearRetryTime(execution.id)
-                dao.finalizeCallRecord(execution.id, System.currentTimeMillis(), "RETRY_SKIPPED_PAUSED", "Retry canceled because its contributing schedule or global automation was paused or removed.")
             }
         }
     }

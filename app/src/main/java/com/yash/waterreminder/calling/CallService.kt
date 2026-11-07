@@ -36,7 +36,7 @@ class CallService : Service() {
         private const val TAG = "CallService"
         private const val CHANNEL_ID = "call_service_channel"
         private const val NOTIFICATION_ID = 2002
-        private const val CALL_TIMEOUT_MILLIS = 3 * 60 * 1000L // 3 min safety timeout
+        private const val CALL_OBSERVATION_TIMEOUT_MILLIS = 3 * 60 * 1000L
 
         const val EXTRA_LOG_ID = "extra_log_id"
         const val EXTRA_SCHEDULED_AT = "extra_scheduled_at"
@@ -92,12 +92,15 @@ class CallService : Service() {
 
         Log.i(TAG, "CallService started for execution $logId, attempt $attemptNumber")
 
-        // 3-Minute Safety Timeout to prevent service or database hanging
+        // Bound setup when Android never reports any call state. Once OFFHOOK is observed,
+        // leave monitoring active so a long call is not misreported as terminated.
         timeoutJob?.cancel()
         timeoutJob = serviceScope.launch {
-            delay(CALL_TIMEOUT_MILLIS)
-            Log.w(TAG, "Call tracking timed out after 3 minutes for logId $logId")
-            finalizeCallOutcome(logId, scheduledAt, recipientNumber, "TIMEOUT")
+            delay(CALL_OBSERVATION_TIMEOUT_MILLIS)
+            if (!sawOffhook) {
+                Log.w(TAG, "No attributable OFFHOOK state observed for logId $logId")
+                finalizeCallOutcome(logId, scheduledAt, recipientNumber, "CALL_STATE_UNVERIFIED_TIMEOUT")
+            }
         }
 
         registerCallStateListener(logId, scheduledAt, recipientNumber)
@@ -112,8 +115,6 @@ class CallService : Service() {
             return
         }
 
-        var sawOffhook = false
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
                 override fun onCallStateChanged(state: Int) {
@@ -121,6 +122,7 @@ class CallService : Service() {
                         TelephonyManager.CALL_STATE_OFFHOOK -> {
                             sawCallState = true
                             sawOffhook = true
+                            timeoutJob?.cancel()
                             Log.i(TAG, "Call state OFFHOOK observed")
                             serviceScope.launch {
                                 val db = WaterReminderDatabase.getDatabase(applicationContext)
@@ -201,7 +203,9 @@ class CallService : Service() {
                 val now = System.currentTimeMillis()
                 var smsStatusResult = existingLog.smsStatus
                 var smsSubmittedTime: Long? = existingLog.smsSubmittedAt
-                val observedTermination = callOutcome.contains("THEN_IDLE")
+                // Only OFFHOOK followed by IDLE after this app requested the call is
+                // sufficient evidence to submit the post-call SMS. It does not prove answer.
+                val observedTermination = callOutcome == "OFFHOOK_THEN_IDLE_ANSWER_UNVERIFIED"
                 val quiet = dao.getQuietHours()
                 val smsBlockedByQuietHours = (existingLog.contributingScheduleIds == "legacy" && !ScheduleCalculator.maySendPostCallSms(settings, now)) || quiet?.let { QuietHoursPolicy.isQuiet(it, now) } == true
                 if (settings.smsEnabled && observedTermination && smsBlockedByQuietHours) {
@@ -251,14 +255,9 @@ class CallService : Service() {
                 dao.finalizeCallRecord(logId, now, callOutcome, "Call state $callOutcome. Post-call SMS status: $smsStatusResult")
                 NotificationHelper.showEvent(applicationContext, if (callOutcome.contains("THEN_IDLE")) "Call ended" else "Call monitoring ended", "Call outcome: ${callOutcome.replace('_', ' ').lowercase()}", 30_000 + logId.toInt())
 
-                if (attemptNumber == 1 && callOutcome == "RINGING_THEN_IDLE_ANSWER_UNKNOWN") {
-                    val retryTime = now + 15 * 60_000L
-                    val retryQuiet = ScheduleCalculator.isInsideDnd(settings, retryTime) || quiet?.let { QuietHoursPolicy.isQuiet(it, retryTime) } == true
-                    if (retryQuiet) dao.finalizeCallRecord(logId, now, "RETRY_SKIPPED_QUIET_HOURS", "Retry skipped because it falls during quiet hours; no catch-up call will be made.")
-                    else if (dao.scheduleRetry(logId, retryTime) == 1 && !ReminderScheduler.scheduleRetry(applicationContext, logId, retryTime)) {
-                        dao.finalizeCallRecord(logId, now, "RETRY_NOT_SCHEDULED", "Call outcome is unknown; retry could not be scheduled because exact alarm access is unavailable.")
-                    }
-                }
+                // Android's public call-state APIs cannot reliably distinguish unanswered,
+                // busy, rejected, and answered calls, or associate device-wide state with a
+                // particular outgoing call. Unknown outcomes are therefore not retried.
 
                 // Reschedule next eligible alarm
                 ReminderScheduler.scheduleNextAlarm(applicationContext, settings, dao.getSchedulesOnce(), quiet)

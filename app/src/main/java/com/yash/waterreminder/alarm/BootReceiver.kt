@@ -34,7 +34,7 @@ class BootReceiver : BroadcastReceiver() {
                     val quietHours = db.reminderDao().getQuietHours()
                     if (settings != null) ReminderScheduler.cancelInactiveRetries(context, db.reminderDao(), settings, schedules)
                     val previousAlarm = AlarmStateStore.next(context)
-                    if ((action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) && settings != null && previousAlarm != null && previousAlarm < System.currentTimeMillis() - 15 * 60_000L) {
+                    if ((action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) && settings != null && previousAlarm != null && previousAlarm < System.currentTimeMillis() - 60_000L) {
                         MissedReminderRecovery.record(context, db.reminderDao(), settings, schedules, quietHours, previousAlarm)
                     }
                     db.reminderDao().getScheduledRetries().forEach { retry ->
@@ -44,7 +44,7 @@ class BootReceiver : BroadcastReceiver() {
                         }
                     }
 
-                    val anyScheduleEnabled = if (schedules.isEmpty()) settings?.enabled == true else schedules.any { it.enabled }
+                    val anyScheduleEnabled = schedules.any { it.enabled }
                     if (settings != null && settings.enabled && anyScheduleEnabled && settings.recipientNumber.isNotBlank()) {
                         val result = ReminderScheduler.scheduleNextAlarm(context, settings, schedules, quietHours)
                         Log.i(TAG, "Restored alarm scheduling after system event $action: $result")
